@@ -10,13 +10,16 @@ import {
   boxOf,
   byteLength,
   formatOf,
+  heldIn,
   imagesIn,
   linkedImages,
   MAX_PICTURES,
+  nameOf,
   pngSize,
   TREE_BYTES,
+  typedPath,
 } from './pictures'
-import type { Size } from './pictures'
+import type { Format, Held, Size } from './pictures'
 
 type Picture = { png: string; size: Size } | { problem: string }
 type Source = { base64: string } | { path: string }
@@ -38,13 +41,64 @@ if [ -n "$3" ]; then cat -- "$3"; else base64 -d; fi |
   base64 | tr -d '\\n'
 `
 
+/**
+ * A PNG of the whole image (standard input as base64, or the file $2) onto the
+ * clipboard. The PNG is made first, so a failure leaves the clipboard as it
+ * was. wl-copy and xclip stay behind to serve the paste: their output is closed
+ * so that nothing waits on them.
+ */
+const COPY = `
+png=$(mktemp) || exit 1
+trap 'rm -f "$png"' EXIT
+bytes() { if [ -n "$2" ]; then cat -- "$2"; else base64 -d; fi; }
+
+if [ "$1" = png ]; then
+  bytes "$@" > "$png" || exit 1
+else
+  im=$(command -v magick || command -v convert) ||
+    { echo 'ImageMagick is not installed' >&2; exit 1; }
+  bytes "$@" | "$im" "$1:-[0]" -auto-orient png:- > "$png" || exit 1
+fi
+[ -s "$png" ] || { echo 'the image is empty' >&2; exit 1; }
+
+if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-copy >/dev/null 2>&1; then
+  wl-copy --type image/png < "$png" >/dev/null 2>&1
+elif command -v osascript >/dev/null 2>&1; then
+  osascript -e 'on run {f}' \\
+    -e 'set the clipboard to (read (POSIX file f) as «class PNGf»)' \\
+    -e 'end run' "$png" >/dev/null
+elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null 2>&1; then
+  xclip -selection clipboard -t image/png -i "$png" >/dev/null 2>&1
+else
+  echo 'no clipboard tool: install wl-clipboard (Wayland) or xclip (X11)' >&2
+  exit 1
+fi || { echo 'the clipboard tool failed' >&2; exit 1; }
+`
+
 const HINT = `# Inline images
-The user's terminal shows images inline. To show the user a local image file (a plot, a screenshot, a diagram), put a Markdown image with its absolute path in your reply, outside any code block: ![what it shows](/absolute/path.png). PNG, JPEG, GIF and WebP work; remote URLs are not loaded. An image you open with Read is already shown to the user.`
+The user's terminal shows images inline. To show the user a local image file (a plot, a screenshot, a diagram), put a Markdown image with its absolute path in your reply, outside any code block: ![what it shows](/absolute/path.png). PNG, JPEG, GIF and WebP work; remote URLs are not loaded. An image you open with Read is already shown to the user. The user can type /copy-image to put the newest image on their clipboard.`
 
 /** Pictures already made, newest last; a redraw (each scroll is one) reuses them. */
 const pictures = new Map<string, Promise<Picture>>()
 
 export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'copy-image',
+      description: 'Copy an image from the conversation to the clipboard',
+      argumentHint: '[n | path]',
+      immediate: true,
+      isTerminalOnly: true,
+    })
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'copy-image' }, async ($, e) => ({
+    text: await copied($, e.args.trim()),
+    isTextDisplayOnly: true as const,
+  }))
+
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
     const isShown = e.surfaces.includes('terminal') && (await canDraw($))
@@ -217,15 +271,6 @@ const wantedOf = (calls: readonly Call[]): Wanted[] =>
     })),
   )
 
-const nameOf = ({ tool, input }: Call): string => {
-  const path =
-    typeof input === 'object' && input !== null && 'file_path' in input
-      ? String(input.file_path)
-      : ''
-
-  return path.split('/').pop() || `image from ${tool}`
-}
-
 /**
  * Whether this terminal draws an Image. Elsewhere the engine puts the `alt` in
  * its place, which would add a line under every row and no picture.
@@ -323,4 +368,80 @@ const load = async (
   return byteLength(stdout) > room
     ? { problem: 'too large' }
     : { png: stdout, size: pixels }
+}
+
+/** Puts the image asked for on the clipboard, and says in a line how it went. */
+const copied = async ($: EngineInterface, asked: string): Promise<string> => {
+  const held = await heldOf($, asked)
+
+  if ('problem' in held) {
+    return held.problem
+  }
+
+  const path =
+    held.path === undefined ? undefined : await underHome($, held.path)
+  const onDisk = path === undefined ? undefined : await formatAt($, path)
+  const format = onDisk ?? formatOf(held.base64 ?? '')
+
+  if (format === undefined) {
+    return path === undefined
+      ? `${held.name} is not a PNG, JPEG, GIF or WebP.`
+      : `No PNG, JPEG, GIF or WebP at ${path}.`
+  }
+
+  const file = onDisk === undefined ? '' : (path ?? '')
+  const { exitCode, stderr } = await $.process
+    .run(['sh', '-c', COPY, 'sh', format, file], {
+      stdin: onDisk === undefined ? held.base64 : '',
+      timeoutMs: 30_000,
+    })
+    .catch((error: unknown) => ({
+      exitCode: 1,
+      stderr: error instanceof Error ? error.message : String(error),
+    }))
+
+  return exitCode === 0
+    ? `Copied ${held.name} to the clipboard.`
+    : `Could not copy ${held.name}: ${stderr.trim().split('\n')[0] || `exit ${exitCode}`}`
+}
+
+/** The image `/copy-image` names: a file, or the nth newest of the conversation. */
+const heldOf = async (
+  $: EngineInterface,
+  asked: string,
+): Promise<Held | { problem: string }> => {
+  if (asked !== '' && !/^\d+$/.test(asked)) {
+    const path = typedPath(asked)
+
+    return { name: path.split('/').pop() || path, path }
+  }
+
+  const held = heldIn(await $.session.messages())
+  const nth = Number(asked || 1)
+
+  if (held.length === 0) {
+    return { problem: 'No image in this conversation to copy.' }
+  }
+
+  return (
+    (nth > 0 ? held.at(-nth) : undefined) ?? {
+      problem: `No image ${nth}: this conversation has ${held.length}, 1 the newest.`,
+    }
+  )
+}
+
+/** What the file at `path` is by its first bytes; undefined for none or no image. */
+const formatAt = async (
+  $: EngineInterface,
+  path: string,
+): Promise<Format | undefined> => {
+  const stat = await $.fs.stat(path).catch(() => undefined)
+
+  if (stat?.kind !== 'file') {
+    return undefined
+  }
+
+  const head = await $.fs.read(path, { as: 'bytes', offset: 0, length: 24 })
+
+  return formatOf(head.base64)
 }

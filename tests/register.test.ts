@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 /** A red 400 by 200 PNG: 40 columns by 10 rows of 10 by 20 pixel cells. */
@@ -45,6 +46,59 @@ const disk = (on: On, path: string) => {
   })
   on('fs.read', () => ({ value: { base64: PNG } }))
 }
+
+/** `/copy-image args`, as typed at the prompt: what it printed. */
+const copyImage = async ($: Engine, args = '') => {
+  const { text } = await $.command.run({
+    command: 'copy-image',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 100 },
+  })
+
+  return text
+}
+
+/** The clipboard script, mocked: what each run of it was handed. */
+const clipboard = (on: On, exitCode = 0, stderr = '') => {
+  const runs: { format?: string; path?: string; stdin?: string }[] = []
+  on('process.run', (_, e) => {
+    runs.push({ format: e.argv[4], path: e.argv[5], stdin: e.init?.stdin })
+
+    return {
+      value: {
+        exitCode,
+        stdout: '',
+        stderr,
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
+
+  return runs
+}
+
+/** A conversation: Claude read /work/plot.png, then linked ~/a b.png. */
+const conversation = (on: On) =>
+  on('session.messages', () => ({
+    value: [
+      { role: 'user', text: 'show me', toolUses: [] },
+      {
+        role: 'assistant',
+        text: '',
+        toolUses: [
+          {
+            tool_use_id: 't1',
+            tool: 'Read',
+            input: { file_path: '/work/plot.png' },
+            result: readResult(PNG),
+          },
+        ],
+      },
+      { role: 'assistant', text: 'Here:\n\n![p95](~/a%20b.png)', toolUses: [] },
+    ],
+  }))
 
 describe('register', () => {
   test('an image Read is drawn under its row, in proportion', async ($, on) => {
@@ -165,5 +219,64 @@ describe('register', () => {
 
     expect(await ui.find({ type: 'Image' })).toBeUndefined()
     await ui.unmount()
+  })
+
+  test('/copy-image copies the newest image, from its file', async ($, on) => {
+    mock.env(on, GHOSTTY)
+    disk(on, '/home/me/a b.png')
+    conversation(on)
+    const runs = clipboard(on)
+    const text = await copyImage($)
+
+    expect(runs).toEqual([{ format: 'png', path: '/home/me/a b.png', stdin: '' }])
+    expect(text).toBe('Copied a b.png to the clipboard.')
+  })
+
+  test('/copy-image 2 copies the one before, from the bytes Read stored when its file is gone', async ($, on) => {
+    mock.env(on, GHOSTTY)
+    disk(on, '/home/me/a b.png')
+    conversation(on)
+    const runs = clipboard(on)
+    const text = await copyImage($, '2')
+
+    expect(runs).toEqual([{ format: 'png', path: '', stdin: PNG }])
+    expect(text).toBe('Copied plot.png to the clipboard.')
+  })
+
+  test('/copy-image takes a path, quoted or escaped', async ($, on) => {
+    mock.env(on, GHOSTTY)
+    disk(on, '/home/me/a b.png')
+    const runs = clipboard(on)
+
+    for (const args of ['"/home/me/a b.png"', "'~/a b.png'", '~/a\\ b.png']) {
+      await copyImage($, args)
+    }
+
+    expect(runs.map(run => run.path)).toEqual(Array(3).fill('/home/me/a b.png'))
+  })
+
+  test('/copy-image with nothing to copy says so and runs nothing', async ($, on) => {
+    // No process hook here: a run of the clipboard script throws.
+    mock.env(on, GHOSTTY)
+    disk(on, '/home/me/a b.png')
+    conversation(on)
+
+    for (const [args, said] of [
+      ['3', /^No image 3: this conversation has 2/],
+      ['0', /^No image 0/],
+      ['/work/missing.png', /^No PNG, JPEG, GIF or WebP at \/work\/missing\.png/],
+    ] as const) {
+      expect(await copyImage($, args)).toMatch(said)
+    }
+  })
+
+  test('/copy-image says why when the clipboard tool fails', async ($, on) => {
+    mock.env(on, GHOSTTY)
+    disk(on, '/home/me/a b.png')
+    conversation(on)
+    clipboard(on, 1, 'no clipboard tool: install wl-clipboard\nmore')
+    const text = await copyImage($)
+
+    expect(text).toBe('Could not copy a b.png: no clipboard tool: install wl-clipboard')
   })
 })

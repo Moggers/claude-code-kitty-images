@@ -81,6 +81,53 @@ const decoded = (path: string): string => {
   }
 }
 
+/** What to call an image a tool returned: its file's name, where it has one. */
+export const nameOf = ({ tool, input }: { tool: string; input: unknown }): string =>
+  fileOf(input).split('/').pop() || `image from ${tool}`
+
+const fileOf = (input: unknown): string => {
+  const path = fieldOf(input, 'file_path')
+
+  return typeof path === 'string' ? path : ''
+}
+
+/** An image the conversation holds: a file, the bytes a tool returned, or both. */
+export type Held = { name: string; path?: string; base64?: string }
+
+type Said = {
+  role: 'user' | 'assistant'
+  text: string
+  toolUses: readonly { tool: string; input: unknown; result?: unknown }[]
+}
+
+/**
+ * Every image the conversation holds, oldest first: the files Claude's replies
+ * link and what its tool calls returned. Read may store an image smaller than
+ * the file, so an image from Read keeps the file's path beside its bytes.
+ */
+export const heldIn = (messages: readonly Said[]): Held[] =>
+  messages
+    .filter(({ role }) => role === 'assistant')
+    .flatMap(({ text, toolUses }) => [
+      ...linkedImages(text).map(({ path }) => ({
+        name: path.split('/').pop() || path,
+        path,
+      })),
+      ...toolUses.flatMap(use =>
+        imagesIn(use.result).map(base64 => ({
+          name: nameOf(use),
+          base64,
+          ...(use.tool === 'Read' && fileOf(use.input) !== ''
+            ? { path: fileOf(use.input) }
+            : {}),
+        })),
+      ),
+    ])
+
+/** A path as typed or dropped on the prompt, its quotes or backslashes off. */
+export const typedPath = (typed: string): string =>
+  /^(['"])(.*)\1$/.exec(typed)?.[2] ?? typed.replace(/\\(.)/g, '$1')
+
 /** What the bytes say they are; a name or a MIME type can be wrong. */
 export const formatOf = (base64: string): Format | undefined => {
   if (base64.startsWith('iVBORw0KGgo')) return 'png'

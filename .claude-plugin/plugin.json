@@ -1,7 +1,7 @@
 {
   "name": "kitty-images",
-  "version": "0.1.0",
-  "description": "Draws images inline in the terminal transcript with the kitty graphics protocol: image tool results, and local images Claude links in a reply.",
+  "version": "0.2.0",
+  "description": "Draws images inline in the terminal transcript with the kitty graphics protocol: image tool results, and local images Claude links in a reply. /copy-image puts one on the clipboard.",
   "author": { "name": "Moggers" },
   "repository": "https://github.com/Moggers/claude-code-kitty-images",
   "license": "MIT",

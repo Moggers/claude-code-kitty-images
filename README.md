@@ -13,6 +13,21 @@ the terminal transcript, using the
   tools (screenshots, for example), and image output from Bash, drawn under the
   tool's row.
 
+## Copy an image
+
+A terminal can't select a drawn image, so the mod adds a command that puts one
+on the clipboard, ready to paste into another app:
+
+| Command | Copies |
+| --- | --- |
+| `/copy-image` | the newest image in the conversation |
+| `/copy-image 2` | the one before it, and so on |
+| `/copy-image ~/plots/p95.png` | that file |
+
+The image is copied as a PNG at its full size, not the thumbnail the transcript
+shows. For an image Claude opened with Read, that is the file as it is now; if
+the file is gone, it is the copy the conversation kept, which may be smaller.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
@@ -42,8 +57,12 @@ a new one.
 - [ImageMagick](https://imagemagick.org) and `sh`, for anything but a small PNG.
   Without them, PNGs up to 2 MiB are still drawn, and a dim line says why another
   image is not.
+- For `/copy-image`: `wl-copy` from
+  [wl-clipboard](https://github.com/bugaevc/wl-clipboard) on Wayland, or `xclip`
+  on X11. On macOS it calls `osascript`.
 
-Tested with Claude Code 2.1.348 in Ghostty on Linux.
+Tested with Claude Code 2.1.352 in Ghostty on Linux, and `/copy-image` on
+Wayland and X11. The macOS clipboard route is untested.
 
 ## Details
 
