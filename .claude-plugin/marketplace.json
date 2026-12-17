@@ -1,0 +1,12 @@
+{
+  "name": "claude-code-kitty-images",
+  "description": "kitty-images: inline images in the Claude Code terminal transcript.",
+  "owner": { "name": "Moggers" },
+  "plugins": [
+    {
+      "name": "kitty-images",
+      "description": "Draws images inline in the terminal transcript with the kitty graphics protocol.",
+      "source": "./"
+    }
+  ]
+}
